@@ -20,6 +20,17 @@ static UIInterfaceOrientationMask STS2SupportedOrientations(id self, SEL _cmd, U
 	return gMask;
 }
 
+// The engine's view controller allows every orientation. iOS asks it as well as the app delegate, and on an iPad held the other
+// way up it started turning the screen before the once-a-second check turned it back (a visible jitter). Answering the same mask
+// here means iOS refuses the turn up front.
+static UIInterfaceOrientationMask STS2ControllerOrientations(id self, SEL _cmd) {
+	return gMask;
+}
+
+static BOOL STS2ControllerAutorotates(id self, SEL _cmd) {
+	return YES;
+}
+
 static BOOL STS2SceneIsTheWayAsked(UIWindowScene *scene) {
 	CGSize size = scene.coordinateSpace.bounds.size;
 	if (gMask == UIInterfaceOrientationMaskLandscape) {
@@ -465,6 +476,8 @@ __attribute__((used)) static void *volatile gOrientationExports[] = {
 		// Replaces the engine's own answers (or adds them if it has none). Both return NSUInteger / BOOL.
 		class_replaceMethod(controller, @selector(preferredScreenEdgesDeferringSystemGestures), (IMP)STS2DeferredEdges, "Q@:");
 		class_replaceMethod(controller, @selector(prefersHomeIndicatorAutoHidden), (IMP)STS2HidesHomeIndicator, "B@:");
+		class_replaceMethod(controller, @selector(supportedInterfaceOrientations), (IMP)STS2ControllerOrientations, "Q@:");
+		class_replaceMethod(controller, @selector(shouldAutorotate), (IMP)STS2ControllerAutorotates, "B@:");
 	}
 	NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
 	for (NSNotificationName name in @[ UIApplicationDidFinishLaunchingNotification, UIApplicationDidBecomeActiveNotification,

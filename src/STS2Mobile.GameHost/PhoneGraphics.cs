@@ -177,14 +177,11 @@ public sealed partial class PhoneGraphics : Node
 
     private void OnNodeAdded(Node node)
     {
-        // Choice screens, reward lists and shop slots get the tap-then-confirm behaviour only in portrait (see AdoptOpenScreens
-        // for the ones already open when Portrait Mode is turned on).
-        if (SafeAreaCanvas.IsPortrait)
-        {
-            _cardRewardChoice.OnNodeAdded(node);
-            _rewardTapGuard.OnNodeAdded(node);
-            _choiceConfirm.OnNodeAdded(node);
-        }
+        // Choice screens, reward lists and shop slots get the tap-then-confirm behaviour in landscape too (fork change: a tap
+        // selects and shows the tip, a Choose button or a second tap in the shop commits), not only in portrait.
+        _cardRewardChoice.OnNodeAdded(node);
+        _rewardTapGuard.OnNodeAdded(node);
+        _choiceConfirm.OnNodeAdded(node);
         if (node is NSettingsScreen screen)
             screen.Connect(Node.SignalName.Ready, Callable.From(() => AddRows(screen)), (uint)ConnectFlags.OneShot);
     }
