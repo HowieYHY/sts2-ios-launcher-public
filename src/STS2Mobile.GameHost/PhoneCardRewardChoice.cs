@@ -194,6 +194,46 @@ internal sealed class PhoneCardRewardChoice
         if (GodotObject.InstanceFromId(screenId) is not Control screen || !GodotObject.IsInstanceValid(screen)) return;
         int index = IndexOfHolder(screen, holderId);
         if (index >= 0 && index != state.Selected) Select(screen, state, index);
+        // Fork change (the Android port's rule: a tap on a pick is an inspect, a button confirms): the tap also opens the game's
+        // card inspect screen, the card large with its keyword tips and an upgrade preview. A tap closes it; Choose then takes the card.
+        if (index >= 0) InspectAfterRelease(screenId, index);
+    }
+
+    /// <summary>
+    /// Opens the inspect screen on the options once the finger is up: the screen closes on a tap, so one opened under a
+    /// finger that is still down would be closed by that same touch's release.
+    /// </summary>
+    private async void InspectAfterRelease(ulong screenId, int index)
+    {
+        try
+        {
+            if (GodotObject.InstanceFromId(screenId) is not Control first || !GodotObject.IsInstanceValid(first)) return;
+            SceneTree tree = first.GetTree();
+            for (int waited = 0; waited < 20 && Input.IsMouseButtonPressed(MouseButton.Left); waited++)
+                await tree.ToSignal(tree.CreateTimer(0.05), SceneTreeTimer.SignalName.Timeout);
+            await tree.ToSignal(tree.CreateTimer(0.08), SceneTreeTimer.SignalName.Timeout);
+            if (GodotObject.InstanceFromId(screenId) is not Control screen || !GodotObject.IsInstanceValid(screen) || !screen.IsInsideTree()) return;
+            if (_options!.GetValue(screen) is not IList options || options.Count == 0) return;
+            Type? cardModel = typeof(NGame).Assembly.GetType("MegaCrit.Sts2.Core.Models.CardModel");
+            if (cardModel == null) return;
+            var cards = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(cardModel))!;
+            foreach (object? option in options)
+            {
+                object? card = option?.GetType().GetProperty("Card", InstAll)?.GetValue(option);
+                if (card == null) return;
+                cards.Add(card);
+            }
+            object? game = typeof(NGame).GetProperty("Instance", StaticAll)?.GetValue(null);
+            object? inspect = game == null ? null : typeof(NGame).GetMethod("GetInspectCardScreen", InstAll, Type.EmptyTypes)?.Invoke(game, null);
+            MethodInfo? open = inspect?.GetType().GetMethod("Open", InstAll);
+            if (inspect == null || open == null) return;
+            open.Invoke(inspect, [cards, index, false]);
+            GD.Print($"Phone card reward choice: card {index + 1} inspected.");
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr("Phone card reward choice: could not open the inspect screen: ", error.Message);
+        }
     }
 
     /// <summary>
