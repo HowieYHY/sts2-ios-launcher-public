@@ -84,3 +84,6 @@ TestResults/
 *.crash
 *.trace
 *.memgraph
+
+# The app icon: original artwork, not a game file.
+!tools/icon/app_icon_1024.png
