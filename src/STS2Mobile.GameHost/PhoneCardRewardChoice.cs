@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Nodes;
+using STS2Mobile.Platform;
 
 namespace STS2Mobile.GameHost;
 
@@ -50,6 +51,8 @@ internal sealed class PhoneCardRewardChoice
         public int Selected = -1;
         public ulong SelectedHolder;
         public Control? Choose;
+        public Control? Tick;
+        public bool InspectWasOpen;
     }
 
     /// <summary>The selected card's index on a screen, or -1 (for the proof runs).</summary>
@@ -128,7 +131,9 @@ internal sealed class PhoneCardRewardChoice
             _source.SetValue(screen, state.StandIn);
         }
 
-        EnsureChooseButton(screen, state);
+        // Landscape copies the Android port: a tap inspects, the game's own tick confirms. Portrait keeps its Choose button.
+        if (!SafeAreaCanvas.IsPortrait) UpdateTick(screen, state);
+        else EnsureChooseButton(screen, state);
         WireCardPresses(screen);
 
         if (state.StandIn is { Task.IsCompleted: true } done && state.Real is { } real)
@@ -153,7 +158,60 @@ internal sealed class PhoneCardRewardChoice
                 GodotObject.IsInstanceValid(holder) && !holder.IsQueuedForDeletion() && holder.IsInsideTree()))
             ClearSelection(state);
 
-        RefreshChoose(state);
+        if (SafeAreaCanvas.IsPortrait) RefreshChoose(state);
+    }
+
+    private const string TickScene = "res://scenes/ui/confirm_button.tscn";
+
+    /// <summary>
+    /// The Android port's pick (overlay/android_boot/boot.gd): while a card is picked and its inspect screen is open, the game's
+    /// own confirm tick shows at its usual place on the right edge, on a layer above the inspect screen. The tick takes the card. If
+    /// the inspect screen closes another way, the pick and the tick go. No outline, no Choose button.
+    /// </summary>
+    private void UpdateTick(Control screen, ScreenState state)
+    {
+        bool open = OpenInspectScreen(screen.GetTree()) != null;
+        if (state.Selected >= 0 && state.InspectWasOpen && !open) ClearSelection(state);
+        state.InspectWasOpen = state.Selected >= 0 && open;
+
+        bool want = state.Selected >= 0 && state.Real is { Task.IsCompleted: false };
+        if (state.Tick == null || !GodotObject.IsInstanceValid(state.Tick))
+        {
+            state.Tick = null;
+            if (!want) return;
+            if (GD.Load<PackedScene>(TickScene)?.Instantiate() is not Control tick) return;
+            var layer = new CanvasLayer { Layer = 128, Name = "PhoneTickLayer" };
+            screen.AddChild(layer);
+            layer.AddChild(tick);
+            ulong screenId = screen.GetInstanceId();
+            tick.Connect("Released", Callable.From((Control _) => OnTickPressed(screenId)));
+            tick.Call("Disable");
+            state.Tick = tick;
+        }
+        bool enabled = state.Tick.Get("IsEnabled").AsBool();
+        if (want && !enabled) state.Tick.Call("Enable");
+        else if (!want && enabled) state.Tick.Call("Disable");
+    }
+
+    private void OnTickPressed(ulong screenId)
+    {
+        if (!_screens.TryGetValue(screenId, out ScreenState? state) || state.Selected < 0 || state.Real is not { } real) return;
+        if (GodotObject.InstanceFromId(screenId) is not Control screen || !GodotObject.IsInstanceValid(screen)) return;
+        int index = state.Selected;
+        OpenInspectScreen(screen.GetTree())?.Call("Close");
+        GD.Print($"Phone card reward choice: card {index + 1} taken with the tick.");
+        Answer(screen, state, real, index);
+    }
+
+    /// <summary>The card inspect screen while it is shown and not fading out (a closing one ignores the mouse), or null.</summary>
+    private static Control? OpenInspectScreen(SceneTree tree)
+    {
+        if (tree.Root.GetNodeOrNull("Game/InspectionContainer") is not { } container) return null;
+        foreach (Node child in container.GetChildren())
+            if (child.GetType().Name == "NInspectCardScreen" && child is Control { Visible: true } screen &&
+                screen.MouseFilter != Control.MouseFilterEnum.Ignore)
+                return screen;
+        return null;
     }
 
     /// <summary>
@@ -217,12 +275,16 @@ internal sealed class PhoneCardRewardChoice
             Type? cardModel = typeof(NGame).Assembly.GetType("MegaCrit.Sts2.Core.Models.CardModel");
             if (cardModel == null) return;
             var cards = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(cardModel))!;
-            foreach (object? option in options)
+            // In landscape only the picked card goes in the list, so the tick always takes the card on show (no arrows to another one).
+            bool single = !SafeAreaCanvas.IsPortrait;
+            for (int i = 0; i < options.Count; i++)
             {
-                object? card = option?.GetType().GetProperty("Card", InstAll)?.GetValue(option);
+                if (single && i != index) continue;
+                object? card = options[i]?.GetType().GetProperty("Card", InstAll)?.GetValue(options[i]);
                 if (card == null) return;
                 cards.Add(card);
             }
+            if (single) index = 0;
             object? game = typeof(NGame).GetProperty("Instance", StaticAll)?.GetValue(null);
             object? inspect = game == null ? null : typeof(NGame).GetMethod("GetInspectCardScreen", InstAll, Type.EmptyTypes)?.Invoke(game, null);
             MethodInfo? open = inspect?.GetType().GetMethod("Open", InstAll);
@@ -257,7 +319,7 @@ internal sealed class PhoneCardRewardChoice
         if (holder == null) return;
         state.Selected = index;
         state.SelectedHolder = holder.GetInstanceId();
-        holder.AddChild(MakeOutline());
+        if (SafeAreaCanvas.IsPortrait) holder.AddChild(MakeOutline());
         GD.Print($"Phone card reward choice: card {index + 1} selected ({holder.GetType().GetProperty("CardModel", InstAll)?.GetValue(holder)?.GetType().Name}).");
     }
 
