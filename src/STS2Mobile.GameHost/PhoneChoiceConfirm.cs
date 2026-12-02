@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes;
+using STS2Mobile.Platform;
 
 namespace STS2Mobile.GameHost;
 
@@ -79,6 +80,17 @@ internal sealed class PhoneChoiceConfirm
     private bool _pressSeen;
     private bool _slotPressed;
 
+    // Landscape copies the Android port's pick (overlay/android_boot/boot.gd): a tap on a relic choice or a shop item inspects it
+    // (a right click, the game's own inspect) and shows the game's confirm tick; the tick takes or buys it. Choose-a-card, the
+    // treasure chest and the pile grids keep the game's own taps in landscape (as on Android).
+    private const string TickScene = "res://scenes/ui/confirm_button.tscn";
+    private Control? _tick;
+    private ulong _pickItem;
+    private ulong _pickScreen; // the relic choice screen, or 0 for a shop slot
+    private bool _inspectWasOpen;
+    private Vector2 _lastPress;
+    private static SceneTree? Tree => Engine.GetMainLoop() as SceneTree;
+
     internal static PhoneChoiceConfirm? Instance { get; private set; }
 
     /// <summary>Whether choices wait for a confirm (false once the game's choice screens no longer match, or after an error).</summary>
@@ -135,6 +147,7 @@ internal sealed class PhoneChoiceConfirm
         };
         try
         {
+            if (kind is { } landscapeKind && !SafeAreaCanvas.IsPortrait && landscapeKind != Kind.ChooseRelic) return;
             if (kind is { } k)
             {
                 ulong id = node.GetInstanceId();
@@ -161,6 +174,7 @@ internal sealed class PhoneChoiceConfirm
     /// <summary>Every press, before the game's controls see it: a shop press that lands on no slot lets the selection go.</summary>
     public void OnWindowInput(InputEvent input)
     {
+        if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } press) _lastPress = press.Position;
         if (input is InputEventScreenTouch { Pressed: true } || input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
             _pressSeen = true;
     }
@@ -170,8 +184,14 @@ internal sealed class PhoneChoiceConfirm
         if (_failed) return;
         try
         {
-            if (_pressSeen && !_slotPressed) ClearSlot();
+            if (_pressSeen && !_slotPressed)
+            {
+                ClearSlot();
+                // A press elsewhere lets a landscape pick go, unless it is on the tick or while the inspect screen is up (closing that does it).
+                if (!SafeAreaCanvas.IsPortrait && _pickItem != 0 && !TickIsPressed() && (Tree is not { } t || OpenInspect(t) == null)) ClearPick();
+            }
             _pressSeen = _slotPressed = false;
+            if (!SafeAreaCanvas.IsPortrait) UpdateTick();
             if (_selectedSlot != 0 && !(GodotObject.InstanceFromId(_selectedSlot) is Control slot && GodotObject.IsInstanceValid(slot) &&
                     slot.IsVisibleInTree()))
                 ClearSlot();
@@ -219,6 +239,7 @@ internal sealed class PhoneChoiceConfirm
         }
         if (state.Selected != 0 && !items.Any(i => i.GetInstanceId() == state.Selected)) ClearSelection(state);
         if (state.Taken) return;
+        if (!SafeAreaCanvas.IsPortrait) return; // landscape: the tick (UpdateTick), not a Choose button
         EnsureChoose(screen, state);
         PlaceChoose(screen, state, items);
         RefreshChoose(state);
@@ -249,6 +270,12 @@ internal sealed class PhoneChoiceConfirm
             // The game takes the item on the release of this press: forget the press so the release does nothing.
             if (state.Kind == Kind.ChooseCard) _currentPressedAction!.SetValue(item, null);
             else _isPressed!.SetValue(item, false);
+            if (!SafeAreaCanvas.IsPortrait)
+            {
+                _slotPressed = true;
+                BeginPick(screenId, itemId, item);
+                return;
+            }
             if (state.Kind == Kind.ChooseCard) HoverOnly(item);
             if (state.Selected == itemId) return;
             ClearSelection(state);
@@ -539,6 +566,11 @@ internal sealed class PhoneChoiceConfirm
             _slotPressed = true;
             // The game buys on the release of a press on a hovered slot: never here.
             _ignoreMouseRelease!.SetValue(slot, true);
+            if (!SafeAreaCanvas.IsPortrait)
+            {
+                BeginPick(0, slotId, slot);
+                return;
+            }
             if (_selectedSlot == slotId)
             {
                 ClearSlot();
@@ -567,6 +599,136 @@ internal sealed class PhoneChoiceConfirm
             slot.GetNodeOrNull<Control>("%Hitbox")?.GetNodeOrNull<Node>(OutlineName) is { } outline)
             outline.QueueFree();
         _selectedSlot = 0;
+    }
+
+    // ---- Landscape: inspect + the game's tick (as the Android port) ----------------------------------------------------------
+
+    private void BeginPick(ulong screenId, ulong itemId, Control item)
+    {
+        ClearPick();
+        _pickScreen = screenId;
+        _pickItem = itemId;
+        _inspectWasOpen = false;
+        GD.Print($"Phone choice confirm: {item.GetType().Name} picked; inspecting, the tick takes it.");
+        InspectAfterRelease(_lastPress, itemId);
+    }
+
+    private void ClearPick()
+    {
+        _pickItem = 0;
+        _pickScreen = 0;
+        _inspectWasOpen = false;
+    }
+
+    /// <summary>The game's own inspect for the item, as a right click once the finger is up (a tap that opens it under the finger would close it again).</summary>
+    private async void InspectAfterRelease(Vector2 pos, ulong itemId)
+    {
+        try
+        {
+            if (Tree is not { } tree) return;
+            for (int waited = 0; waited < 20 && Input.IsMouseButtonPressed(MouseButton.Left); waited++)
+                await tree.ToSignal(tree.CreateTimer(0.05), SceneTreeTimer.SignalName.Timeout);
+            await tree.ToSignal(tree.CreateTimer(0.08), SceneTreeTimer.SignalName.Timeout);
+            if (_pickItem != itemId) return; // dropped meanwhile
+            Input.ParseInputEvent(new InputEventMouseMotion { Position = pos, GlobalPosition = pos });
+            Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, Position = pos, GlobalPosition = pos, ButtonMask = MouseButtonMask.Right });
+            await tree.ToSignal(tree.CreateTimer(0.06), SceneTreeTimer.SignalName.Timeout);
+            Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = false, Position = pos, GlobalPosition = pos });
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr("Phone choice confirm: could not inspect: ", error.Message);
+        }
+    }
+
+    /// <summary>The card or relic inspect screen while it is shown and not fading out, or null.</summary>
+    private static Control? OpenInspect(SceneTree tree)
+    {
+        if (tree.Root.GetNodeOrNull("Game/InspectionContainer") is not { } container) return null;
+        foreach (Node child in container.GetChildren())
+        {
+            if (child is not Control { Visible: true } screen) continue;
+            string type = child.GetType().Name;
+            if (type == "NInspectCardScreen" && screen.MouseFilter != Control.MouseFilterEnum.Ignore) return screen;
+            if (type == "NInspectRelicScreen" && screen.GetNodeOrNull<Control>("Backstop") is { } back && back.MouseFilter != Control.MouseFilterEnum.Ignore) return screen;
+        }
+        return null;
+    }
+
+    private bool TickIsPressed()
+    {
+        try
+        {
+            return _tick != null && GodotObject.IsInstanceValid(_tick) && _clickableType != null && _isPressed != null &&
+                   _clickableType.IsInstanceOfType(_tick) && _isPressed.GetValue(_tick) is true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private void UpdateTick()
+    {
+        if (Tree is not { } tree) return;
+        if (_pickItem != 0)
+        {
+            if (!(GodotObject.InstanceFromId(_pickItem) is Control item && GodotObject.IsInstanceValid(item) && item.IsVisibleInTree()))
+                ClearPick();
+            else
+            {
+                bool open = OpenInspect(tree) != null;
+                if (_inspectWasOpen && !open) ClearPick(); // the inspect screen closed another way: the pick goes
+                else _inspectWasOpen = open;
+            }
+        }
+        bool want = _pickItem != 0;
+        if (_tick == null || !GodotObject.IsInstanceValid(_tick))
+        {
+            _tick = null;
+            if (!want) return;
+            if (GD.Load<PackedScene>(TickScene)?.Instantiate() is not Control tick) return;
+            var layer = new CanvasLayer { Layer = 128, Name = "PhoneTickLayer" };
+            tree.Root.AddChild(layer);
+            layer.AddChild(tick);
+            tick.Connect("Released", Callable.From((Control _) => OnTickPressed()));
+            tick.Call("Disable");
+            _tick = tick;
+        }
+        bool enabled = _tick.Get("IsEnabled").AsBool();
+        if (want && !enabled) _tick.Call("Enable");
+        else if (!want && enabled) _tick.Call("Disable");
+    }
+
+    private void OnTickPressed()
+    {
+        if (_pickItem == 0 || Tree is not { } tree) return;
+        if (GodotObject.InstanceFromId(_pickItem) is not Control item || !GodotObject.IsInstanceValid(item))
+        {
+            ClearPick();
+            return;
+        }
+        ulong screenId = _pickScreen;
+        OpenInspect(tree)?.Call("Close");
+        ClearPick();
+        try
+        {
+            if (screenId == 0)
+            {
+                GD.Print($"Phone choice confirm: {item.GetType().Name} bought with the tick.");
+                if (_slotOnSelected!.Invoke(item, null) is Task buying)
+                    buying.ContinueWith(t => GD.PrintErr("Phone choice confirm: purchase failed: ", t.Exception), TaskContinuationOptions.OnlyOnFaulted);
+            }
+            else if (_screens.TryGetValue(screenId, out ScreenState? state))
+            {
+                state.Selected = item.GetInstanceId();
+                OnChoosePressed(screenId);
+            }
+        }
+        catch (Exception error)
+        {
+            Fail(error);
+        }
     }
 
     // ---- shared --------------------------------------------------------------------------------------------------------

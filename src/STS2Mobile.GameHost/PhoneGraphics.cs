@@ -182,7 +182,7 @@ public sealed partial class PhoneGraphics : Node
         // Choice screens, reward lists and shop slots get the tap-then-confirm behaviour in landscape too (fork change: a tap
         // selects and shows the tip, a Choose button or a second tap in the shop commits), not only in portrait.
         _cardRewardChoice.OnNodeAdded(node);
-        _rewardTapGuard.OnNodeAdded(node);
+        if (SafeAreaCanvas.IsPortrait) _rewardTapGuard.OnNodeAdded(node); // landscape: the rewards list is the game's own, as on Android
         _choiceConfirm.OnNodeAdded(node);
         _pcOnlySettings.OnNodeAdded(node);
         if (node is NSettingsScreen screen)
