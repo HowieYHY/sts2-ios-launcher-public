@@ -33,6 +33,7 @@ public sealed partial class PhoneGraphics : Node
     private readonly PhoneTouchCards _touchCards = new();
     private readonly PhoneTouchScroll _touchScroll = new();
     private readonly PhoneHoverTips _hoverTips = new();
+    private readonly PhonePcOnlySettings _pcOnlySettings = new();
     private readonly PhoneCardRewardChoice _cardRewardChoice = new();
     private readonly PhoneRewardTapGuard _rewardTapGuard = new();
     private readonly PhoneChoiceConfirm _choiceConfirm = new();
@@ -93,6 +94,7 @@ public sealed partial class PhoneGraphics : Node
     private void OnTouchFrame()
     {
         if (!_gameRunning) return;
+        _pcOnlySettings.OnProcessFrame();
         if (SafeAreaCanvas.IsPortrait)
         {
             SceneTree tree = GetTree();
@@ -182,6 +184,7 @@ public sealed partial class PhoneGraphics : Node
         _cardRewardChoice.OnNodeAdded(node);
         _rewardTapGuard.OnNodeAdded(node);
         _choiceConfirm.OnNodeAdded(node);
+        _pcOnlySettings.OnNodeAdded(node);
         if (node is NSettingsScreen screen)
             screen.Connect(Node.SignalName.Ready, Callable.From(() => AddRows(screen)), (uint)ConnectFlags.OneShot);
     }
