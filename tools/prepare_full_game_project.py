@@ -18,6 +18,8 @@ from hashing import sha256_file
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "src/STS2Mobile.FullGame"
 ICON_SIZE = 1024
+# The Android port's own icon (original artwork, no game assets): an opaque 1024 x 1024 PNG, used when present.
+APP_ICON_FILE = ROOT / "tools/icon/app_icon_1024.png"
 
 FMOD_EXTENSION = """[configuration]
 entry_symbol="fmod_library_init"
@@ -102,7 +104,7 @@ def prepare(steam: Path, harmony: Path) -> None:
     verify_native(ROOT / "vendor/fmod/2.03.06", "2.03.06")
     verify_native(ROOT / "vendor/spine/4.2-godot4.5.1", "4.2")
     native_changes = stage_native_extensions()
-    (HOST / "icon.png").write_bytes(placeholder_icon())
+    (HOST / "icon.png").write_bytes(APP_ICON_FILE.read_bytes() if APP_ICON_FILE.is_file() else placeholder_icon())
     staged = HOST / "staged"
     staged.mkdir(exist_ok=True)
     hashes = {"steamKit": {}, "harmony": {}}
